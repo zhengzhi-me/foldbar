@@ -1,5 +1,12 @@
 # Changelog
 
+## FoldBar 0.1.3 (2026-12-12)
+
+- On macOS 27, FoldBar automatically opens the system overflow when expanding the menu bar or toggling the always-hidden section, if items do not fit.
+- System overflow opens sooner after the menu bar has updated.
+- Moving menu bar icons with ⌘ refreshes their sections as soon as the drop completes.
+- Settings shows the build number alongside the version.
+
 ## v1.11.1 (2026-09-18)
 
 ### Fixed

@@ -54,11 +54,12 @@ final class LegacyLengthEngine: MenuBarEngine {
         verifyHideMechanismIfNeeded()
     }
 
-    func expand() {
+    func expand(completion: @escaping () -> Void) {
         items?.separatorItem.length = expandedLength
+        completion()
     }
 
-    func updateAlwaysHiddenSection(enabled: Bool, separatorHidden: Bool) {
+    func updateAlwaysHiddenSection(enabled: Bool, separatorHidden: Bool, completion: @escaping () -> Void) {
         let length: CGFloat
         if separatorHidden {
             length = enabled ? collapsedLength : 0
@@ -66,6 +67,7 @@ final class LegacyLengthEngine: MenuBarEngine {
             length = enabled ? expandedLength : 0
         }
         items?.alwaysHiddenItem?.length = length
+        completion()
     }
 
     // The separator is what widens, so it must sit between the hidden icons and

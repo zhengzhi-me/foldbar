@@ -117,20 +117,22 @@ final class NativeVisibilityEngine: MenuBarEngine {
         }
     }
 
-    func expand() {
+    func expand(completion: @escaping () -> Void) {
         setSeparatorsVisible(true)
         state = .expanded
-        applyExpandedPresentation()
+        applyExpandedPresentation(completion: completion)
     }
 
-    func updateAlwaysHiddenSection(enabled: Bool, separatorHidden: Bool) {
+    func updateAlwaysHiddenSection(enabled: Bool, separatorHidden: Bool, completion: @escaping () -> Void) {
         alwaysHiddenEnabled = enabled
         alwaysHiddenSeparatorHidden = separatorHidden
         if state != .collapsed {
             setSeparatorsVisible(true)
         }
         if state == .expanded {
-            applyExpandedPresentation()
+            applyExpandedPresentation(completion: completion)
+        } else {
+            completion()
         }
     }
 
@@ -142,19 +144,51 @@ final class NativeVisibilityEngine: MenuBarEngine {
         }
     }
 
+    func refreshLayoutAfterReordering() {
+        guard state == .expanded || state == .collapsed,
+              visibility.isAvailable, inventory.isAuthorized,
+              let arrow = items?.toggleItem, let boundary = itemFrame(arrow) else { return }
+        let previous = layout
+        let restricted = assertion != nil
+        let wanted: Set<MenuBarSection> = state == .collapsed ? [.visible] : [.visible, .hidden]
+        let movable = Set(previous?.bundles(in: wanted) ?? [])
+        let divider = alwaysHiddenEnabled ? items?.alwaysHiddenItem.flatMap(itemFrame) : nil
+        let isLTR = self.isLTR()
+        generation += 1
+        let generation = self.generation
+        inventory.snapshot { [weak self] inventory in
+            guard let self = self, self.generation == generation else { return }
+            // AX retains stale frames for hidden apps. Only reclassify bundles
+            // that were actually visible; preserve the other section assignments.
+            let readable = restricted ? inventory.filter {
+                $0.bundleIdentifier.map { movable.contains($0) } ?? false
+            } : inventory
+            let fresh = MenuBarLayoutResolver.resolve(inventory: readable,
+                separatorFrame: boundary, alwaysHiddenSeparatorFrame: divider,
+                isLTR: isLTR, excludingBundle: self.ownBundleIdentifier)
+            var updated = restricted ? (previous ?? MenuBarLayout(sections: [:])) : fresh
+            updated.sections.merge(fresh.sections) { _, new in new }
+            self.layout = updated
+            guard restricted else { return }
+            self.activate(allowing: updated.bundles(in: wanted)) { _ in }
+        }
+    }
+
     // Expanded shows the hidden section; the always-hidden section stays hidden
     // while "hide separators" is on, otherwise everything is revealed by dropping
     // the restriction altogether.
-    private func applyExpandedPresentation() {
+    private func applyExpandedPresentation(completion: @escaping () -> Void) {
         guard alwaysHiddenEnabled && alwaysHiddenSeparatorHidden, visibility.isAvailable, inventory.isAuthorized else {
-            return releaseAssertion()
+            releaseAssertion()
+            return completion()
         }
         withLayout { [weak self] layout in
             guard let self = self else { return }
             guard let layout = layout else {
-                return self.releaseAssertion()
+                self.releaseAssertion()
+                return completion()
             }
-            self.activate(allowing: layout.bundles(in: [.visible, .hidden])) { _ in }
+            self.activate(allowing: layout.bundles(in: [.visible, .hidden])) { _ in completion() }
         }
     }
 

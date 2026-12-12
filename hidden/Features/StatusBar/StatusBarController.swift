@@ -38,8 +38,13 @@ class StatusBarController: MenuBarItemProvider {
         return menuBarEngine.isAlwaysHiddenSeparatorPlaced
     }
     
+    private var overflowExpansionGeneration = 0
     private var isToggle = false
     private lazy var contextMenu = getContextMenu()
+
+    private var reorderMonitors: [Any] = []
+    private var isReordering = false
+    private var reorderRefresh: DispatchWorkItem?
 
     private var hoverMonitor: Any?
     private var hoverDwellTimer: Timer?
@@ -73,20 +78,50 @@ class StatusBarController: MenuBarItemProvider {
         restoreRemovedStatusItems()
         setupAlwayHideStatusBar()
         setupHoverToExpandIfEnabled()
+        setupReorderingMonitor()
         NotificationCenter.default.addObserver(self, selector: #selector(handleScreenParametersChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             self?.collapseMenuBar()
         }
         
-        if Preferences.areSeparatorsHidden {hideSeparators()}
+        if Preferences.areSeparatorsHidden { setAlwaysHiddenSectionHidden(true) }
         autoCollapseIfNeeded()
     }
     
     deinit {
         NotificationCenter.default.removeObserver(self)
         hoverDwellTimer?.invalidate()
+        reorderRefresh?.cancel()
+        reorderMonitors.forEach { NSEvent.removeMonitor($0) }
         if let monitor = hoverMonitor {
             NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    private func setupReorderingMonitor() {
+        let mask: NSEvent.EventTypeMask = [.leftMouseDragged, .leftMouseUp]
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            self?.handleReordering(event)
+        }) { reorderMonitors.append(monitor) }
+        if let monitor = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            self?.handleReordering(event)
+            return event
+        }) { reorderMonitors.append(monitor) }
+    }
+
+    private func handleReordering(_ event: NSEvent) {
+        if event.type == .leftMouseDragged, event.modifierFlags.contains(.command), isMouseInMenuBar {
+            isReordering = true
+            reorderRefresh?.cancel()
+        } else if event.type == .leftMouseUp, isReordering {
+            isReordering = false
+            // Allow the system to commit the drop and reflow before reading AX.
+            let refresh = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.isReordering else { return }
+                self.menuBarEngine.refreshLayoutAfterReordering()
+            }
+            reorderRefresh = refresh
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: refresh)
         }
     }
 
@@ -167,7 +202,7 @@ class StatusBarController: MenuBarItemProvider {
             } else {
                 showHideSeparatorsAndAlwayHideArea()
             }
-        } else if event.type == .leftMouseUp {
+        } else if event.type == .leftMouseUp, !event.modifierFlags.contains(.command) {
             expandCollapseIfNeeded()
         }
     }
@@ -183,32 +218,21 @@ class StatusBarController: MenuBarItemProvider {
         autoCollapseIfNeeded()
     }
     
-    func showHideSeparatorsAndAlwayHideArea() {
-        Preferences.areSeparatorsHidden ? self.showSeparators() : self.hideSeparators()
-        
-        if self.isCollapsed {self.expandMenubar()}
-    }
-    
-    private func showSeparators() {
-        Preferences.areSeparatorsHidden = false
-        
-        if !self.isCollapsed {
-            menuBarEngine.expand()
+    private func showHideSeparatorsAndAlwayHideArea() {
+        guard menuBarEngine.state == .expanded else { return }
+        overflowExpansionGeneration += 1
+        setAlwaysHiddenSectionHidden(!Preferences.areSeparatorsHidden) { [weak self] in
+            self?.openSystemOverflowAfterExpansion()
         }
-        menuBarEngine.updateAlwaysHiddenSection(enabled: Preferences.alwaysHiddenSectionEnabled, separatorHidden: false)
     }
-    
-    private func hideSeparators() {
-        guard self.isBtnAlwaysHiddenValidPosition else {return}
-        
-        Preferences.areSeparatorsHidden = true
-        
-        if !self.isCollapsed {
-            menuBarEngine.expand()
-        }
-        menuBarEngine.updateAlwaysHiddenSection(enabled: Preferences.alwaysHiddenSectionEnabled, separatorHidden: true)
+
+    private func setAlwaysHiddenSectionHidden(_ hidden: Bool, completion: @escaping () -> Void = {}) {
+        guard !hidden || isBtnAlwaysHiddenValidPosition else { return }
+        Preferences.areSeparatorsHidden = hidden
+        menuBarEngine.updateAlwaysHiddenSection(enabled: Preferences.alwaysHiddenSectionEnabled,
+                                                separatorHidden: hidden, completion: completion)
     }
-    
+
     func expandCollapseIfNeeded() {
         //prevented rapid click cause icon show many in Dock
         if isToggle {return}
@@ -225,6 +249,7 @@ class StatusBarController: MenuBarItemProvider {
             return
         }
 
+        overflowExpansionGeneration += 1
         menuBarEngine.collapse { [weak self] result in
             guard let self = self else { return }
             switch result {
@@ -260,7 +285,9 @@ class StatusBarController: MenuBarItemProvider {
 
     private func expandMenubar() {
         guard self.isCollapsed else {return}
-        menuBarEngine.expand()
+        menuBarEngine.expand { [weak self] in
+            self?.openSystemOverflowAfterExpansion()
+        }
         if let button = btnExpandCollapse.button {
             button.image = Assets.collapseImage
         }
@@ -273,6 +300,32 @@ class StatusBarController: MenuBarItemProvider {
         }
     }
     
+    private func openSystemOverflowAfterExpansion() {
+        #if HIDDENBAR_NATIVE_VISIBILITY
+        guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27,
+              let screen = btnExpandCollapse.button?.window?.screen ?? NSScreen.main else { return }
+        overflowExpansionGeneration += 1
+        let generation = overflowExpansionGeneration
+        // AX uses a top-left origin, AppKit a bottom-left origin.
+        let desktopTop = NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY
+        let frame = CGRect(x: screen.frame.minX, y: desktopTop - screen.frame.maxY,
+                           width: screen.frame.width, height: screen.frame.height)
+        func attempt(after delay: TimeInterval, retries: Int) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self, self.overflowExpansionGeneration == generation,
+                      self.menuBarEngine.state == .expanded else { return }
+                SystemMenuBarOverflow.open(on: frame, ifStillExpanded: { [weak self] in
+                    self?.overflowExpansionGeneration == generation && self?.menuBarEngine.state == .expanded
+                }) { found in
+                    if !found && retries > 0 { attempt(after: 0.15, retries: retries - 1) }
+                }
+            }
+        }
+        // Let macOS reflow the menu bar after the new visibility is applied.
+        attempt(after: 0.08, retries: 3)
+        #endif
+    }
+
     private func autoCollapseIfNeeded() {
         guard Preferences.isAutoHide else {return}
         guard !isCollapsed else { return }
@@ -288,7 +341,7 @@ class StatusBarController: MenuBarItemProvider {
             // menubar (hovering, clicking, dragging icons), defer and re-arm.
             // Intentionally unbounded; each re-arm invalidates the previous timer,
             // so deferral never accumulates timers.
-            if self.isMouseInMenuBar || self.isPreferencesWindowVisible {
+            if self.isReordering || self.isMouseInMenuBar || self.isPreferencesWindowVisible {
                 self.startTimerToAutoHide()
             } else {
                 self.collapseMenuBar()

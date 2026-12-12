@@ -233,6 +233,25 @@ final class NativeVisibilityEngineTests: XCTestCase {
         XCTAssertEqual(items.alwaysHiddenItem?.length, 20)
     }
 
+    func testAlwaysHiddenToggleCompletesAfterVisibilityChanges() {
+        let engine = makeEngine()
+        var hideCompleted = false
+        engine.updateAlwaysHiddenSection(enabled: true, separatorHidden: true) {
+            hideCompleted = true
+        }
+        XCTAssertFalse(hideCompleted)
+
+        let restriction = visibility.succeed(0)
+        XCTAssertTrue(hideCompleted)
+
+        var showCompleted = false
+        engine.updateAlwaysHiddenSection(enabled: true, separatorHidden: false) {
+            XCTAssertTrue(restriction.isInvalidated)
+            showCompleted = true
+        }
+        XCTAssertTrue(showCompleted)
+    }
+
     func testMissingAccessibilityAsksAndRetriesLater() {
         inventory.isAuthorized = false
         let engine = makeEngine()
@@ -318,6 +337,47 @@ final class NativeVisibilityEngineTests: XCTestCase {
         XCTAssertEqual(results, [])
     }
 
+    func testReorderRefreshesVisibleItemsWithoutRevealingAlwaysHiddenApps() {
+        let engine = makeEngine()
+        engine.updateAlwaysHiddenSection(enabled: true, separatorHidden: true)
+        let original = visibility.succeed(0)
+        // Move an ordinary hidden icon to the always-visible side. The already
+        // hidden app reports a stale visible-side position and must be ignored.
+        inventory.items = [item("com.hidden", x: 1450), item("com.visible", x: 1500),
+                           item("com.always", x: 1600)]
+        engine.refreshLayoutAfterReordering()
+        XCTAssertEqual(engine.layout?.sections["com.hidden"], .visible)
+        XCTAssertEqual(engine.layout?.sections["com.always"], .alwaysHidden)
+        XCTAssertFalse(original.isInvalidated)
+        visibility.succeed(1)
+        XCTAssertTrue(original.isInvalidated)
+        engine.collapse { _ in }
+        XCTAssertEqual(visibility.requests.last?.bundles,
+                       ["com.dwarvesv.minimalbar", "com.hidden", "com.visible"])
+    }
+
+    func testReorderWhileCollapsedReappliesHidingAtNewPosition() {
+        let engine = makeEngine()
+        engine.collapse { _ in }
+        visibility.succeed(0)
+        inventory.items = [item("com.visible", x: 1100), item("com.hidden", x: 1500)]
+        engine.refreshLayoutAfterReordering()
+        XCTAssertEqual(engine.state, .collapsed)
+        XCTAssertEqual(engine.layout?.sections["com.visible"], .hidden)
+        XCTAssertEqual(engine.layout?.sections["com.hidden"], .hidden)
+        XCTAssertEqual(visibility.requests.last?.bundles, ["com.dwarvesv.minimalbar"])
+    }
+
+    func testUnrestrictedReorderReadsAllSections() {
+        let engine = makeEngine()
+        engine.updateAlwaysHiddenSection(enabled: true, separatorHidden: false)
+        inventory.items = [item("com.always", x: 1500), item("com.visible", x: 900)]
+        engine.refreshLayoutAfterReordering()
+        XCTAssertEqual(engine.layout?.sections["com.always"], .visible)
+        XCTAssertEqual(engine.layout?.sections["com.visible"], .alwaysHidden)
+        XCTAssertTrue(visibility.requests.isEmpty)
+    }
+
     func testDisplayChangeKeepsTheBarCollapsed() {
         let engine = makeEngine()
         engine.collapse { _ in }
@@ -346,5 +406,14 @@ final class LegacyLengthEngineTests: XCTestCase {
         engine.expand()
         XCTAssertEqual(engine.state, .expanded)
         XCTAssertEqual(items.separatorItem.length, 20)
+    }
+}
+
+final class SystemMenuBarOverflowTests: XCTestCase {
+    func testOnlyCollapsedSystemIndicatorCanBePressed() {
+        XCTAssertTrue(SystemMenuBarOverflow.isCollapsedIndicator("menu-bar-overflow-indicator"))
+        XCTAssertFalse(SystemMenuBarOverflow.isCollapsedIndicator("menu-bar-overflow-indicator-expanded"))
+        XCTAssertFalse(SystemMenuBarOverflow.isCollapsedIndicator("some-other-button"))
+        XCTAssertFalse(SystemMenuBarOverflow.isCollapsedIndicator(""))
     }
 }

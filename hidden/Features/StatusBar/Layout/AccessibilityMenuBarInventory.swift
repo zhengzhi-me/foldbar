@@ -82,3 +82,81 @@ final class AccessibilityMenuBarInventory: MenuBarInventoryProviding {
         return CGRect(origin: position, size: size)
     }
 }
+
+// The system owns overflow; use its accessibility action rather than posting
+// mouse events or guessing a position. The expanded identifier is deliberately
+// excluded so opening FoldBar never toggles an already-open overflow closed.
+enum SystemMenuBarOverflow {
+    static let collapsedIdentifier = "menu-bar-overflow-indicator"
+    static let expandedIdentifier = "menu-bar-overflow-indicator-expanded"
+
+    static func isCollapsedIndicator(_ identifier: String) -> Bool {
+        identifier == collapsedIdentifier
+    }
+
+    static func open(on screen: CGRect, ifStillExpanded: @escaping () -> Bool,
+                     completion: @escaping (Bool) -> Void) {
+        guard AXIsProcessTrusted() else { return completion(true) }
+        let pids = NSWorkspace.shared.runningApplications
+            .filter { $0.bundleIdentifier == "com.apple.MenuBarAgent" }
+            .map(\.processIdentifier)
+        DispatchQueue.global(qos: .userInitiated).async {
+            var indicator: AXUIElement?
+            var alreadyExpanded = false
+            for pid in pids {
+                let app = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(app, 0.1)
+                var queue: [(AXUIElement, Int)] = [(app, 0)]
+                var visited = 0
+                while !queue.isEmpty && visited < 256 {
+                    let (element, depth) = queue.removeFirst()
+                    visited += 1
+                    let identifier = value(kAXIdentifierAttribute, of: element) as? String
+                    if identifier == collapsedIdentifier || identifier == expandedIdentifier,
+                       let positionValue = value(kAXPositionAttribute, of: element),
+                       CFGetTypeID(positionValue) == AXValueGetTypeID() {
+                        var position = CGPoint.zero
+                        AXValueGetValue(positionValue as! AXValue, .cgPoint, &position)
+                        if screen.contains(position) {
+                            if identifier == expandedIdentifier { alreadyExpanded = true }
+                            else { indicator = element }
+                            break
+                        }
+                    }
+                    guard depth < 5 else { continue }
+                    // AXMenuBar / AXExtrasMenuBar can be separate from AXChildren.
+                    for attribute in [kAXChildrenAttribute, kAXMenuBarAttribute, "AXExtrasMenuBar", kAXWindowsAttribute] {
+                        if let children = value(attribute, of: element) as? [AXUIElement] {
+                            queue.append(contentsOf: children.map { ($0, depth + 1) })
+                        } else if let child = value(attribute, of: element),
+                                  CFGetTypeID(child) == AXUIElementGetTypeID() {
+                            queue.append((child as! AXUIElement, depth + 1))
+                        }
+                    }
+                }
+                if indicator != nil || alreadyExpanded { break }
+            }
+            DispatchQueue.main.async {
+                guard ifStillExpanded() else { return completion(true) }
+                if alreadyExpanded { return completion(true) }
+                guard let indicator = indicator else { return completion(false) }
+                AXUIElementSetMessagingTimeout(indicator, 0.1)
+                // Re-check the identifier: the user may have opened it during
+                // the AX walk. Never turn an open overflow into a close action.
+                guard let identifier = value(kAXIdentifierAttribute, of: indicator) as? String else {
+                    return completion(false)
+                }
+                guard isCollapsedIndicator(identifier) else { return completion(identifier == expandedIdentifier) }
+                let result = AXUIElementPerformAction(indicator, kAXPressAction as CFString)
+                if result != .success { NSLog("SystemOverflow: AXPress failed (%d)", result.rawValue) }
+                completion(result == .success)
+            }
+        }
+    }
+
+    private static func value(_ attribute: String, of element: AXUIElement) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
+        return value
+    }
+}

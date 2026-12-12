@@ -97,7 +97,7 @@ private struct FoldBarSettings: View {
                 }
             }
             Section("Project information".localized) {
-                LabeledContent("Current version".localized, value: version)
+                LabeledContent("Current version".localized, value: Bundle.main.buildVersionNumber.map { "\(version) (\($0))" } ?? version)
                 Link(destination: repo) { Label("GitHub · zhengzhi-me/foldbar", systemImage: "chevron.left.forwardslash.chevron.right") }
                 LabeledContent {
                     Button("Check for updates".localized) { Task { await checkUpdates() } }.disabled(checking)

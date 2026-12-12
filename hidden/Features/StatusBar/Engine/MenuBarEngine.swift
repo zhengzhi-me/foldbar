@@ -15,9 +15,9 @@ protocol MenuBarEngine: AnyObject {
     var state: MenuBarEngineState { get }
 
     func collapse(completion: @escaping (CollapseResult) -> Void)
-    func expand()
+    func expand(completion: @escaping () -> Void)
 
-    func updateAlwaysHiddenSection(enabled: Bool, separatorHidden: Bool)
+    func updateAlwaysHiddenSection(enabled: Bool, separatorHidden: Bool, completion: @escaping () -> Void)
 
     // Whether the user's ⌘-drag arrangement lets the engine hide anything: its
     // hiding boundary must sit on the hidden side of the arrow. The controller
@@ -30,6 +30,9 @@ protocol MenuBarEngine: AnyObject {
     // Display geometry changed. Re-applies the collapse to the live items when
     // collapsed, so a hot-plug does not leave a stale length behind (PR #354).
     func invalidateLayout()
+
+    // Reclassify the items the user could move, without revealing hidden ones.
+    func refreshLayoutAfterReordering()
 }
 
 enum MenuBarEngineState {
@@ -60,4 +63,15 @@ protocol MenuBarItemProvider: AnyObject {
     var toggleItem: NSStatusItem { get }
     var separatorItem: NSStatusItem { get }
     var alwaysHiddenItem: NSStatusItem? { get }
+}
+
+extension MenuBarEngine {
+    func expand() {
+        expand(completion: {})
+    }
+
+    func updateAlwaysHiddenSection(enabled: Bool, separatorHidden: Bool) {
+        updateAlwaysHiddenSection(enabled: enabled, separatorHidden: separatorHidden, completion: {})
+    }
+    func refreshLayoutAfterReordering() {}
 }
